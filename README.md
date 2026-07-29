@@ -49,6 +49,14 @@ Testes do parser/store:
 swift test --filter LitoralCoreTests --scratch-path /tmp/litoral-spm-build
 ```
 
+Guard against committing raw dumps (CPF / large XML):
+
+```bash
+./scripts/check-no-raw-receipts.sh
+# optional local hook:
+# ln -sf ../../scripts/check-no-raw-receipts.sh .git/hooks/pre-commit
+```
+
 ## Funcionalidades
 
 - **Evolução de Preços**: gráfico dos itens básicos + tabela buscável.

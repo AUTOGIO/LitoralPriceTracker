@@ -6,8 +6,16 @@ on:
   pull_request:
 
 jobs:
+  guard-raw-receipts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Block tracked raw NFC-e dumps
+        run: bash scripts/check-no-raw-receipts.sh all
+
   test:
     runs-on: macos-14
+    needs: guard-raw-receipts
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode

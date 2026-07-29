@@ -23,6 +23,7 @@ Personal macOS SwiftUI app. Track price evolution and shrinkflation from NF-e re
 - No third-party dependencies
 - Open in Xcode via `Package.swift`; scheme `LitoralPriceTracker`
 - Rebuild snapshot: `./scripts/rebuild-db.sh`
+- PII guard: `./scripts/check-no-raw-receipts.sh` (also runs in CI)
 
 ## Rules for changes
 
