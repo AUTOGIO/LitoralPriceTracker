@@ -6,6 +6,7 @@ struct PriceEvolutionView: View {
 
     @State private var rows: [PriceTrendRow] = []
     @State private var staplePoints: [StaplePoint] = []
+    @State private var staplesNote: String?
     @State private var search = ""
     @State private var sortColumn = "total_pct_change"
     @State private var ascending = false
@@ -46,18 +47,33 @@ struct PriceEvolutionView: View {
 
     private var staplesChart: some View {
         GroupBox("Itens Básicos ao Longo dos Anos") {
-            Chart {
-                ForEach(staplePoints) { point in
-                    LineMark(
-                        x: .value("Ano", point.year),
-                        y: .value("Preço", point.price)
-                    )
-                    .foregroundStyle(by: .value("Produto", shortName(point.product)))
-                    .symbol(by: .value("Produto", shortName(point.product)))
+            VStack(alignment: .leading, spacing: 8) {
+                if let staplesNote {
+                    Text(staplesNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if staplePoints.isEmpty {
+                    Text("Nenhum item básico encontrado no banco atual.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(height: 120, alignment: .center)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Chart {
+                        ForEach(staplePoints) { point in
+                            LineMark(
+                                x: .value("Ano", point.year),
+                                y: .value("Preço", point.price)
+                            )
+                            .foregroundStyle(by: .value("Produto", shortName(point.product)))
+                            .symbol(by: .value("Produto", shortName(point.product)))
+                        }
+                    }
+                    .frame(height: 320)
+                    .padding(8)
                 }
             }
-            .frame(height: 320)
-            .padding(8)
         }
     }
 
@@ -93,7 +109,21 @@ struct PriceEvolutionView: View {
     }
 
     private func reload() {
-        staplePoints = db.fetchYearlyPrices(for: staples)
+        var points = db.fetchYearlyPrices(for: staples)
+        let present = Set(points.map(\.product))
+        let missing = staples.filter { !present.contains($0) }
+        if points.isEmpty {
+            let fallback = db.fetchTopProductsByYearCoverage(limit: staples.count)
+            points = db.fetchYearlyPrices(for: fallback)
+            staplesNote = points.isEmpty
+                ? nil
+                : "Itens básicos padrão ausentes; mostrando \(fallback.count) produtos com maior cobertura anual."
+        } else if !missing.isEmpty {
+            staplesNote = "\(missing.count) item(ns) básico(s) ausente(s) no banco (ex.: \(missing[0]))."
+        } else {
+            staplesNote = nil
+        }
+        staplePoints = points
         reloadTable()
     }
 

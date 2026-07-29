@@ -18,9 +18,9 @@ enum AppSection: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @EnvironmentObject var db: DatabaseManager
     @State private var selection: AppSection? = .priceEvolution
-    @State private var isImporting = false
     @State private var importProgress: String = ""
     @State private var showImportSheet = false
+    @State private var showErrorAlert = false
 
     var body: some View {
         NavigationSplitView {
@@ -47,6 +47,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.link)
                 .font(.caption)
+                .disabled(db.isImporting)
             }
             .padding(12)
         } detail: {
@@ -71,7 +72,10 @@ struct ContentView: View {
             .padding(32)
             .frame(width: 420)
         }
-        .alert("Erro", isPresented: .constant(db.lastError != nil), actions: {
+        .onChange(of: db.lastError) { _, newValue in
+            showErrorAlert = newValue != nil
+        }
+        .alert("Erro", isPresented: $showErrorAlert, actions: {
             Button("OK") { db.lastError = nil }
         }, message: {
             Text(db.lastError ?? "")
@@ -88,11 +92,15 @@ struct ContentView: View {
 
         showImportSheet = true
         importProgress = "Iniciando…"
+        db.isImporting = true
+        // Parse off-main; DatabaseManager serializes all sqlite access on its own queue.
+        // Do not call fetch* until this completes.
         DispatchQueue.global(qos: .userInitiated).async {
             db.reimport(from: url) { message in
                 DispatchQueue.main.async { importProgress = message }
             }
             DispatchQueue.main.async {
+                db.isImporting = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                     showImportSheet = false
                 }

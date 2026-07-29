@@ -1,18 +1,12 @@
 import Foundation
 
-/// Parses a folder of NFC-e XML receipts (recursively) and rebuilds the
-/// price-trend and shrinkflation datasets from scratch. Pure Foundation:
-/// XMLParser + NSRegularExpression, no third-party dependencies.
-final class NFCeImporter {
+/// Parses NFC-e XML receipts and SEFAZ pipe-delimited TXT dumps, then builds
+/// price-trend and shrinkflation datasets. Pure Foundation — no third-party deps.
+public final class NFCeImporter {
 
-    struct ImportResult {
-        var years: [String] = []
-        var priceTrend: [PriceTrendRow] = []
-        var priceYearly: [StaplePoint] = []
-        var shrinkflation: [ShrinkflationRow] = []
-    }
+    public init() {}
 
-    // MARK: - Single-file parsing
+    // MARK: - Single-file XML parsing
 
     private final class ReceiptDelegate: NSObject, XMLParserDelegate {
         var year: String?
@@ -24,7 +18,13 @@ final class NFCeImporter {
         private var qCom: Double?
         private var vProd: Double?
 
-        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        func parser(
+            _ parser: XMLParser,
+            didStartElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?,
+            attributes attributeDict: [String: String] = [:]
+        ) {
             currentElement = elementName
             buffer = ""
         }
@@ -33,7 +33,12 @@ final class NFCeImporter {
             buffer += string
         }
 
-        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        func parser(
+            _ parser: XMLParser,
+            didEndElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?
+        ) {
             let value = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
             switch elementName {
             case "dhEmi":
@@ -48,7 +53,7 @@ final class NFCeImporter {
                 vProd = Double(value)
             case "det":
                 if let p = xProd, let q = qCom, let v = vProd {
-                    items.append((product: p, qty: q, total: v))
+                    items.append((product: NFCeImporter.normalizeProduct(p), qty: q, total: v))
                 }
                 xProd = nil; qCom = nil; vProd = nil
             default:
@@ -58,7 +63,7 @@ final class NFCeImporter {
         }
     }
 
-    private func parseFile(_ url: URL) -> (year: String, items: [(product: String, qty: Double, total: Double)])? {
+    public func parseXMLFile(_ url: URL) -> (year: String, items: [(product: String, qty: Double, total: Double)])? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let parser = XMLParser(data: data)
         let delegate = ReceiptDelegate()
@@ -67,26 +72,90 @@ final class NFCeImporter {
         return (year, delegate.items)
     }
 
+    // MARK: - SEFAZ TXT
+
+    /// Parses one SEFAZ pipe-delimited dump. Header:
+    /// `Data_de_emissao|Descricao_do_Produto_ou_servicos|...|Quant_com|Valor_unit_com|Valor_total_prod`
+    public func parseTXTFile(_ url: URL) -> [(year: String, product: String, qty: Double, total: Double)] {
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        var rows: [(year: String, product: String, qty: Double, total: Double)] = []
+        var isHeader = true
+        for line in raw.split(whereSeparator: \.isNewline) {
+            if isHeader {
+                isHeader = false
+                continue
+            }
+            let parts = line.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count >= 8 else { continue }
+            let date = String(parts[0])
+            guard date.count >= 4 else { continue }
+            let year = String(date.prefix(4))
+            let product = Self.normalizeProduct(String(parts[1]))
+            guard !product.isEmpty else { continue }
+            guard let qty = Self.parseBRDouble(String(parts[5])),
+                  let total = Self.parseBRDouble(String(parts[7])),
+                  qty > 0 else { continue }
+            rows.append((year: year, product: product, qty: qty, total: total))
+        }
+        return rows
+    }
+
+    private static func looksLikeSEFAZDump(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let data = handle.readData(ofLength: 200)
+        guard let head = String(data: data, encoding: .utf8) else { return false }
+        return head.contains("Data_de_emissao") && head.contains("Descricao_do_Produto")
+    }
+
+    public static func parseBRDouble(_ value: String) -> Double? {
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        if trimmed.contains(",") {
+            let normalized = trimmed
+                .replacingOccurrences(of: ".", with: "")
+                .replacingOccurrences(of: ",", with: ".")
+            return Double(normalized)
+        }
+        return Double(trimmed)
+    }
+
+    /// Canonical product key so XML/TXT casing differences (e.g. 2026) still match.
+    public static func normalizeProduct(_ name: String) -> String {
+        name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .uppercased()
+    }
+
     // MARK: - Folder walk + aggregation
 
-    func parseFolder(_ folder: URL, progress: @escaping (String) -> Void) -> ImportResult {
+    public func parseFolder(_ folder: URL, progress: @escaping (String) -> Void) -> ImportResult {
         let fm = FileManager.default
         var xmlFiles: [URL] = []
+        var txtFiles: [URL] = []
         if let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: nil) {
-            for case let fileURL as URL in enumerator where fileURL.pathExtension.lowercased() == "xml" {
-                xmlFiles.append(fileURL)
+            for case let fileURL as URL in enumerator {
+                switch fileURL.pathExtension.lowercased() {
+                case "xml":
+                    xmlFiles.append(fileURL)
+                case "txt":
+                    // Only SEFAZ pipe dumps (skip e.g. CHAVES_NAO_ENCONTRADAS.txt)
+                    if Self.looksLikeSEFAZDump(fileURL) {
+                        txtFiles.append(fileURL)
+                    }
+                default: break
+                }
             }
         }
-        progress("Encontrados \(xmlFiles.count) arquivos XML. Processando…")
+        progress("Encontrados \(xmlFiles.count) XML e \(txtFiles.count) TXT. Processando…")
 
-        // (product, year) -> aggregated qty / revenue
         var qtyByKey: [String: Double] = [:]
         var revByKey: [String: Double] = [:]
         var yearsSeen = Set<String>()
 
         var processed = 0
         for url in xmlFiles {
-            if let parsed = parseFile(url) {
+            if let parsed = parseXMLFile(url) {
                 yearsSeen.insert(parsed.year)
                 for item in parsed.items {
                     let key = item.product + "\u{1}" + parsed.year
@@ -96,14 +165,24 @@ final class NFCeImporter {
             }
             processed += 1
             if processed % 2000 == 0 {
-                progress("Processados \(processed)/\(xmlFiles.count) arquivos…")
+                progress("Processados \(processed)/\(xmlFiles.count) XML…")
             }
+        }
+
+        for url in txtFiles {
+            let rows = parseTXTFile(url)
+            for row in rows {
+                yearsSeen.insert(row.year)
+                let key = row.product + "\u{1}" + row.year
+                qtyByKey[key, default: 0] += row.qty
+                revByKey[key, default: 0] += row.total
+            }
+            progress("Processado TXT: \(url.lastPathComponent) (\(rows.count) linhas)…")
         }
 
         let years = yearsSeen.sorted()
         progress("Calculando variação de preços em \(years.count) anos…")
 
-        // product -> year -> price
         var priceByProductYear: [String: [String: Double]] = [:]
         for (key, qty) in qtyByKey where qty > 0 {
             let parts = key.split(separator: "\u{1}", maxSplits: 1)
@@ -116,6 +195,14 @@ final class NFCeImporter {
 
         var result = ImportResult()
         result.years = years
+        result.xmlFileCount = xmlFiles.count
+        result.txtFileCount = txtFiles.count
+
+        var productsPerYear: [String: Int] = [:]
+        for year in years {
+            productsPerYear[year] = priceByProductYear.values.filter { $0[year] != nil }.count
+        }
+        result.productsPerYear = productsPerYear
 
         var trendRows: [PriceTrendRow] = []
         var yearlyPoints: [StaplePoint] = []
@@ -133,9 +220,8 @@ final class NFCeImporter {
             let nYears = (Int(lastYear) ?? 0) - (Int(firstYear) ?? 0)
             let cagr = nYears > 0 ? (pow(p1 / p0, 1.0 / Double(nYears)) - 1) * 100 : 0
 
-            let unit = "" // unit isn't tracked at this granularity (matches sales unit, not size)
             trendRows.append(PriceTrendRow(
-                product: product, unit: unit, firstYear: firstYear, lastYear: lastYear,
+                product: product, unit: "", firstYear: firstYear, lastYear: lastYear,
                 firstPrice: p0, lastPrice: p1, totalPctChange: totalPct, cagrPct: cagr
             ))
             for y in years {
@@ -154,7 +240,7 @@ final class NFCeImporter {
         return result
     }
 
-    // MARK: - Shrinkflation detection (ports the same rules as the Python analysis)
+    // MARK: - Shrinkflation
 
     private static let sizeRegex = try! NSRegularExpression(
         pattern: "(\\d+(?:[.,]\\d+)?)\\s?(KG|GR|G|ML|L|LT)\\b",
@@ -190,7 +276,6 @@ final class NFCeImporter {
     }
 
     private func detectShrinkflation(priceByProductYear: [String: [String: Double]]) -> [ShrinkflationRow] {
-        // (base, unit) -> year -> [(size, productName, price, rawUnit)]
         struct Variant { let size: Double; let name: String; let price: Double; let rawUnit: String }
         var grouped: [String: [String: [Variant]]] = [:]
 

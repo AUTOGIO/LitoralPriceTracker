@@ -1,4 +1,5 @@
 import SwiftUI
+@_exported import LitoralCore
 
 @main
 struct LitoralPriceTrackerApp: App {

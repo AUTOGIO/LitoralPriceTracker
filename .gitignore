@@ -15,6 +15,16 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 
+# Raw NFC-e receipts (large + PII; rebuild snapshot via scripts/rebuild-db.sh)
+data/raw/NOTAS_LITORAL/
+
+# Rebuild leftovers
+Sources/LitoralPriceTracker/Resources/litoral.sqlite.tmp
+Sources/LitoralPriceTracker/Resources/litoral.sqlite.bak
+
+# Local session notes (not part of the product)
+reports/
+
 # Logs and temp
 logs/
 tmp/

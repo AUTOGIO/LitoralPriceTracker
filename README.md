@@ -1,57 +1,73 @@
 # Litoral — Rastreador de Preços (macOS nativo)
 
 App SwiftUI nativo para macOS que rastreia evolução de preços e shrinkflation a
-partir de XML de NF-e. Sem dependências de terceiros — apenas Foundation,
+partir de XML/TXT de NF-e. Sem dependências de terceiros — apenas Foundation,
 SwiftUI, Swift Charts e o libsqlite3 do sistema.
 
 ## Onde fica cada coisa
 
-- `Sources/LitoralPriceTracker/` — código Swift (views, models, importador NF-e)
-- `Sources/LitoralPriceTracker/Resources/litoral.sqlite` — snapshot de dados embutido no app
-- `Package.swift` — definição do pacote Swift (abrir no Xcode)
-- `docs/`, `data/`, `scripts/`, `tests/` — criados quando necessário; ver `AGENTS.md`
+- `Sources/LitoralCore/` — biblioteca compartilhada (parser, schema, writer)
+- `Sources/LitoralPriceTracker/` — app SwiftUI + snapshot embutido
+- `Sources/litoral-build/` — CLI headless para regenerar o SQLite
+- `Sources/LitoralPriceTracker/Resources/litoral.sqlite` — artifact gerado
+- `data/raw/NOTAS_LITORAL/` — recibos brutos (gitignored; ver `data/raw/README.md`)
+- `scripts/rebuild-db.sh` — rebuild do snapshot a partir dos recibos
+- `Package.swift` — pacote Swift (abrir no Xcode)
+- `docs/` — design notes e planos
 
-## Como rodar
+## Como rodar o app
 
-1. Abra `Package.swift` no Xcode (Xcode 15+, macOS 13 Ventura ou superior).
-2. Aguarde o Xcode resolver o pacote (não há dependências externas — é instantâneo).
-3. No seletor de esquema, escolha `LitoralPriceTracker` e clique em ▶ (Run).
+1. Abra `Package.swift` no Xcode (Xcode 15+, macOS 14 Sonoma ou superior).
+2. No seletor de esquema, escolha `LitoralPriceTracker` e clique em ▶ (Run).
 
-O app abre com os dados já processados (2020–2026, extraídos dos XML de
-NOTAS_LITORAL) embutidos em `Sources/LitoralPriceTracker/Resources/litoral.sqlite`.
+O app abre com os dados já processados (2020–2026) embutidos em
+`Resources/litoral.sqlite` (~3021 produtos com tendência, ~520 shrinkflation).
+Na primeira execução (ou quando o snapshot embutido for mais novo que a cópia
+local e esta não for um reimport da UI), o arquivo é copiado para
+`~/Library/Application Support/LitoralPriceTracker/litoral.sqlite`.
+
+Para forçar re-seed a partir do bundle após um rebuild: apague esse arquivo em
+Application Support e rode o app de novo.
+
+## Rebuild do banco (pipeline)
+
+Com os XMLs/TXTs em `data/raw/NOTAS_LITORAL/`:
+
+```bash
+./scripts/rebuild-db.sh
+# ou: ./scripts/rebuild-db.sh /caminho/para/NOTAS_LITORAL
+```
+
+Isso compila `litoral-build` em release, processa XML + SEFAZ TXT e grava
+atomicamente `Sources/LitoralPriceTracker/Resources/litoral.sqlite` (com
+`.bak` do snapshot anterior).
+
+Testes do parser/store:
+
+```bash
+# Use a scratch path outside ~/Documents if codesign fails (macOS provenance)
+swift test --filter LitoralCoreTests --scratch-path /tmp/litoral-spm-build
+```
 
 ## Funcionalidades
 
-- **Evolução de Preços**: gráfico de linha dos itens básicos (arroz, feijão,
-  café, banana, pão, leite, óleo, açúcar) ano a ano, mais uma tabela com todos
-  os 1.921 produtos rastreados, buscável, ordenada por maior variação.
-- **Shrinkflation**: os 421 produtos identificados com redução de
-  peso/volume, mostrando tamanho antes/depois, preço nominal e preço por
-  unidade (R$/g ou R$/ml) — a métrica que realmente importa.
-- **Reimportar pasta de NF-e…**: botão na barra lateral que abre um seletor
-  de pasta, reprocessa todos os XML do zero (parser nativo com
-  `Foundation.XMLParser`, sem bibliotecas externas) e regrava o banco local em
-  `~/Library/Application Support/LitoralPriceTracker/litoral.sqlite`.
-  O arquivo embutido no app nunca é alterado — cada reimportação apenas
-  atualiza a cópia local.
+- **Evolução de Preços**: gráfico dos itens básicos + tabela buscável.
+- **Shrinkflation**: redução de peso/volume com preço por unidade.
+- **Reimportar pasta de NF-e…**: na barra lateral; mesma lógica do CLI
+  (XML + TXT), atualiza só a cópia em Application Support.
 
-## Limitações conhecidas (documentadas no próprio app)
+## Limitações conhecidas
 
-- Cada "ano" na amostra original é um único dia (26/dez). Tendências são
+- Cada "ano" na amostra original é tipicamente um único dia. Tendências são
   direcionais, não uma medição contínua.
-- O lote de 2026-07-01 tem nomenclatura de produtos diferente dos anos
-  anteriores e por isso não aparece nas comparações de preço.
-- A detecção de shrinkflation depende do nome do produto conter um tamanho
-  (ex: "250G", "1L"). Produtos sem essa informação no nome não são avaliados.
+- Lotes com nomenclatura diferente (ex.: 2026) podem não cruzar com anos
+  anteriores nas comparações de preço (≥4 anos). Nomes são normalizados
+  (maiúsculas) na agregação para reduzir divergências de caixa.
+- Shrinkflation depende do tamanho no nome do produto (ex.: "250G", "1L").
+- Recibos brutos em `data/raw/` podem conter CPF do consumidor — não commitar.
 
-## Arquitetura (por que assim)
+## Arquitetura
 
-- **Zero dependências externas**: sem SPM packages de terceiros. SQLite via
-  `libsqlite3` do sistema (API C direta), XML via `Foundation.XMLParser`.
-  Menos superfície de manutenção, nada para atualizar.
-- **Snapshot local + reimportação manual**: o app abre instantaneamente com
-  dados prontos; reprocessar do zero é uma ação explícita do usuário, não um
-  job em background.
-- **SQLite como fonte única**: tanto o snapshot embutido quanto a
-  reimportação escrevem no mesmo schema, então a UI não precisa saber a
-  origem dos dados.
+- **Zero deps externas**: SQLite via `libsqlite3`, XML via `Foundation.XMLParser`.
+- **Raw → artifact**: recibos em `data/raw/`; o app consome só o SQLite gerado.
+- **LitoralCore compartilhado**: UI e `litoral-build` usam o mesmo parser/writer.
